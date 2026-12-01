@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Solicitation Browser</title>
+<style>
+  :root { --ink:#16202b; --muted:#667382; --line:#dfe4ea; --bg:#f5f6f8; --card:#fff; --accent:#1f4e79; --good:#17694a; --goodbg:#e3f3ec; --warn:#a4380f; --warnbg:#fdebe2; --star:#b7791f; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.45 -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; color:var(--ink); background:var(--bg); }
+  header { display:flex; align-items:center; gap:16px; padding:12px 20px; background:var(--card); border-bottom:1px solid var(--line); }
+  header h1 { font-size:20px; margin:0; }
+  header .sub { color:var(--muted); }
+  header .right { margin-left:auto; display:flex; align-items:center; gap:12px; color:var(--muted); font-size:12px; }
+  button { font:inherit; cursor:pointer; border:1px solid var(--line); background:var(--card); border-radius:6px; padding:6px 12px; color:var(--ink); }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+  button:disabled { opacity:.6; cursor:wait; }
+  main { display:grid; grid-template-columns:300px 1fr; gap:16px; padding:16px 20px; align-items:start; }
+  aside, section { background:var(--card); border:1px solid var(--line); border-radius:8px; }
+  aside { padding:14px; position:sticky; top:16px; }
+  aside h2 { font-size:14px; margin:0 0 4px; }
+  aside p { margin:0 0 8px; color:var(--muted); font-size:12px; }
+  textarea { width:100%; height:130px; font:12px/1.4 ui-monospace, Menlo, monospace; border:1px solid var(--line); border-radius:6px; padding:8px; resize:vertical; }
+  label.check { display:flex; gap:6px; align-items:center; margin:8px 0; font-size:12px; }
+  .read { font-size:12px; color:var(--muted); margin:8px 0 14px; }
+  .read b { color:var(--ink); }
+  .classes { list-style:none; margin:0; padding:0; }
+  .classes li { display:flex; gap:8px; align-items:center; padding:5px 0; border-top:1px solid var(--line); font-size:12px; }
+  .classes .code { font-weight:600; font-variant-numeric:tabular-nums; }
+  .classes .ex { color:var(--muted); flex:1; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+  .classes button { padding:1px 7px; font-size:12px; }
+  .bar { display:flex; flex-wrap:wrap; gap:10px; align-items:center; padding:10px 14px; border-bottom:1px solid var(--line); }
+  .tabs { display:flex; gap:4px; }
+  .tabs button { border-color:transparent; background:transparent; color:var(--muted); }
+  .tabs button.on { background:var(--bg); color:var(--ink); font-weight:600; border-color:var(--line); }
+  .tabs .n { font-variant-numeric:tabular-nums; margin-left:4px; }
+  .filters { margin-left:auto; display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  input[type=search], select { font:inherit; padding:5px 8px; border:1px solid var(--line); border-radius:6px; background:#fff; }
+  input[type=search] { width:210px; }
+  table { width:100%; border-collapse:collapse; }
+  th { text-align:left; font-size:12px; color:var(--muted); font-weight:600; padding:8px 14px; border-bottom:1px solid var(--line); white-space:nowrap; }
+  td { padding:9px 14px; border-bottom:1px solid var(--line); vertical-align:top; }
+  tr:hover td { background:#fafbfc; }
+  td.num { text-align:right; font-variant-numeric:tabular-nums; white-space:nowrap; }
+  .score { display:inline-block; min-width:34px; text-align:center; font-weight:700; border-radius:5px; padding:1px 6px; background:var(--goodbg); color:var(--good); }
+  .score.zero { background:var(--bg); color:var(--muted); font-weight:400; }
+  .why { display:flex; flex-wrap:wrap; gap:4px; margin-top:4px; }
+  .chip { font-size:12px; padding:1px 6px; border-radius:10px; background:var(--bg); border:1px solid var(--line); white-space:nowrap; }
+  .tag { font-size:12px; padding:1px 6px; border-radius:4px; background:#e8eef6; color:var(--accent); white-space:nowrap; }
+  a { color:var(--accent); text-decoration:none; font-weight:600; }
+  a:hover { text-decoration:underline; }
+  a.pdf { font-weight:400; font-size:12px; color:var(--muted); }
+  .muted { color:var(--muted); font-size:12px; }
+  .soon { color:var(--warn); font-weight:600; }
+  .act button { padding:2px 8px; }
+  .act button.star.on { color:var(--star); border-color:var(--star); }
+  .empty { padding:40px 20px; text-align:center; color:var(--muted); }
+  .empty b { color:var(--ink); display:block; font-size:20px; margin-bottom:4px; }
+  .note { padding:8px 14px; font-size:12px; color:var(--muted); }
+  .warnbox { background:var(--warnbg); color:var(--warn); padding:8px 14px; font-size:12px; border-bottom:1px solid var(--line); }
+  @media (max-width: 900px) { main { grid-template-columns:1fr; } aside { position:static; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Solicitation Browser</h1>
+  <span class="sub">DLA DIBBS RFQs, ranked for what you sell</span>
+  <div class="right"><span id="status"></span><button id="pull" class="primary">Pull latest from DIBBS</button></div>
+</header>
+<main>
+  <aside>
+    <h2>What you sell</h2>
+    <p>Paste your line card: NSNs, 4-digit supply classes, part names. Any mix, any format.</p>
+    <textarea id="card" placeholder="5330, 4730&#10;5330-01-234-5678&#10;gasket, o-ring, hose assembly"></textarea>
+    <label class="check"><input type="checkbox" id="small"> We are a small business</label>
+    <button id="save" class="primary">Save and rank</button>
+    <div class="read" id="read"></div>
+    <h2>Busiest classes open now</h2>
+    <p>Not sure of your codes? Add the classes whose parts you recognise.</p>
+    <ul class="classes" id="classes"></ul>
+  </aside>
+  <section>
+    <div id="warn"></div>
+    <div class="bar">
+      <div class="tabs" id="tabs"></div>
+      <div class="filters">
+        <input type="search" id="q" placeholder="Search solicitation, NSN, item">
+        <select id="fsg"><option value="">All supply groups</option></select>
+        <select id="due">
+          <option value="">Any due date</option><option value="2">Due in 2 days</option>
+          <option value="7">Due in 7 days</option><option value="14">Due in 14 days</option>
+        </select>
+        <label class="check" style="margin:0"><input type="checkbox" id="setaside"> Set-asides only</label>
+      </div>
+    </div>
+    <div id="list"></div>
+  </section>
+</main>
+<script>
+const $ = s => document.querySelector(s);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const TABS = [['matches','Your matches'],['all','All open'],['star','Shortlist'],['dismiss','Dismissed']];
+const SETASIDE = {Y:'Small business', H:'HUBZone', R:'SDVOSB', L:'WOSB', A:'8(a)', E:'EDWOSB'};
+const state = {tab:'matches', q:'', fsg:'', due:'', setaside:false};
+let data = null, cardLoaded = false;
+
+const post = (url, body) => fetch(url, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body || {})}).then(r => r.json());
+const fmtNsn = n => /^\d{13}$/.test(n) ? `${n.slice(0,4)}-${n.slice(4,6)}-${n.slice(6,9)}-${n.slice(9)}` : n;
+const fmtDate = iso => new Date(iso + 'T12:00:00').toLocaleDateString('en-US', {month:'short', day:'numeric'});
+const left = d => d < 0 ? 'closed' : d === 0 ? 'today' : d === 1 ? '1 day left' : d + ' days left';
+
+async function load() {
+  const p = new URLSearchParams({tab:state.tab, q:state.q, fsg:state.fsg, due:state.due, setaside:state.setaside ? '1' : ''});
+  data = await (await fetch('/api/rfqs?' + p)).json();
+  render();
+}
+
+function render() {
+  if (!cardLoaded) { $('#card').value = data.profile_text; $('#small').checked = data.small_business; cardLoaded = true; }
+  $('#tabs').innerHTML = TABS.map(([k, name]) =>
+    `<button data-tab="${k}" class="${k === state.tab ? 'on' : ''}">${name}<span class="n">${data.counts[k].toLocaleString()}</span></button>`).join('');
+
+  const p = data.profile, hasProfile = p.nsns.length + p.fscs.length + p.keywords.length > 0;
+  $('#read').innerHTML = hasProfile
+    ? `We read: <b>${p.nsns.length}</b> NSNs, <b>${p.fscs.length}</b> classes${p.fscs.length ? ' (' + esc(p.fscs.join(', ')) + ')' : ''}, <b>${p.keywords.length}</b> keywords${p.keywords.length ? ' (' + esc(p.keywords.join(', ').toLowerCase()) + ')' : ''}.`
+    : 'Nothing saved yet.';
+
+  $('#classes').innerHTML = data.classes.map(c => {
+    const have = p.fscs.includes(c.fsc);
+    return `<li><span class="code">${c.fsc}</span><span class="ex" title="${esc(c.group)}">${esc(c.example)}</span><span class="muted">${c.count}</span>` +
+      `<button data-add="${c.fsc}" ${have ? 'disabled' : ''}>${have ? 'added' : '+'}</button></li>`;
+  }).join('');
+
+  const sel = $('#fsg');
+  sel.innerHTML = '<option value="">All supply groups</option>' + data.groups.map(g =>
+    `<option value="${g.code}" ${g.code === state.fsg ? 'selected' : ''}>${g.code} ${esc(g.name)} (${g.count})</option>`).join('');
+
+  const pulls = data.pulls, real = pulls.filter(x => x.row_count > 0);
+  const sample = pulls.some(x => x.source === 'sample');
+  $('#status').textContent = real.length
+    ? `${data.counts.all.toLocaleString()} open RFQs, posted ${fmtDate(real[0].day)} to ${fmtDate(real[real.length - 1].day)}`
+    : 'No data yet';
+  $('#warn').innerHTML = sample ? '<div class="warnbox">Showing the bundled sample. DIBBS could not be reached from this network, so this is not today\'s data.</div>' : '';
+
+  if (!data.rows.length) {
+    const msg = state.tab === 'matches' && !hasProfile
+      ? '<b>Tell us what you sell</b>Paste your line card on the left, or add a few classes you recognise. Your matches will rank here.'
+      : state.tab === 'matches' ? '<b>No open RFQs match yet</b>Try a broader class or keyword, or look through All open.'
+      : '<b>Nothing here</b>No RFQs fit this view and these filters.';
+    $('#list').innerHTML = `<div class="empty">${msg}</div>`;
+    return;
+  }
+  const rows = data.rows.map(r => `<tr>
+    <td><span class="score ${r.score ? '' : 'zero'}">${r.score || '-'}</span>
+      <div class="why">${r.reasons.map(x => `<span class="chip" title="+${x[1]}">${esc(x[0])}</span>`).join('')}</div></td>
+    <td><a href="${esc(r.url)}" target="_blank" rel="noopener" title="Open on DIBBS">${esc(r.sol)}</a><br>
+      <a class="pdf" href="${esc(r.pdf_url)}" target="_blank" rel="noopener">RFQ PDF</a></td>
+    <td>${esc(r.item)}<div class="muted">${esc(fmtNsn(r.nsn))}${r.group ? ' · ' + esc(r.group) : ''}</div></td>
+    <td class="num">${r.qty.toLocaleString()} ${esc(r.ui)}</td>
+    <td class="num">${fmtDate(r.due)}<div class="${r.days_left <= 2 ? 'soon' : 'muted'}">${left(r.days_left)}</div></td>
+    <td>${SETASIDE[r.setaside] ? `<span class="tag">${SETASIDE[r.setaside]}</span>` : ''}</td>
+    <td class="num muted">${fmtDate(r.posted)}</td>
+    <td class="act num">
+      <button class="star ${r.status === 'star' ? 'on' : ''}" data-id="${r.id}" data-status="${r.status === 'star' ? '' : 'star'}" title="Shortlist">★</button>
+      <button data-id="${r.id}" data-status="${r.status === 'dismiss' ? '' : 'dismiss'}" title="${r.status === 'dismiss' ? 'Restore' : 'Dismiss'}">${r.status === 'dismiss' ? '↺' : '✕'}</button>
+    </td></tr>`).join('');
+  $('#list').innerHTML = `<table><thead><tr><th>Match</th><th>Solicitation</th><th>Item</th><th style="text-align:right">Qty</th><th style="text-align:right">Quote due</th><th>Set-aside</th><th style="text-align:right">Posted</th><th></th></tr></thead><tbody>${rows}</tbody></table>` +
+    (data.total > data.rows.length ? `<div class="note">Showing the top ${data.rows.length} of ${data.total.toLocaleString()}. Narrow with search or filters.</div>` : '');
+}
+
+async function saveCard() {
+  await post('/api/profile', {text: $('#card').value, small_business: $('#small').checked});
+  state.tab = 'matches';
+  load();
+}
+
+$('#save').onclick = saveCard;
+$('#tabs').onclick = e => { const b = e.target.closest('button'); if (b) { state.tab = b.dataset.tab; load(); } };
+$('#classes').onclick = e => {
+  const b = e.target.closest('button[data-add]');
+  if (b) { const t = $('#card'); t.value = (t.value.trim() ? t.value.trim() + '\n' : '') + b.dataset.add; saveCard(); }
+};
+$('#list').onclick = async e => {
+  const b = e.target.closest('button[data-id]');
+  if (b) { await post('/api/triage', {id: +b.dataset.id, status: b.dataset.status}); load(); }
+};
+let timer;
+$('#q').oninput = e => { clearTimeout(timer); timer = setTimeout(() => { state.q = e.target.value; load(); }, 200); };
+$('#fsg').onchange = e => { state.fsg = e.target.value; load(); };
+$('#due').onchange = e => { state.due = e.target.value; load(); };
+$('#setaside').onchange = e => { state.setaside = e.target.checked; load(); };
+$('#pull').onclick = async () => {
+  const b = $('#pull'); b.disabled = true; b.textContent = 'Pulling...';
+  const r = await post('/api/pull');
+  b.disabled = false; b.textContent = 'Pull latest from DIBBS';
+  const got = r.days.filter(d => d.status === 'pulled');
+  alert(r.ok
+    ? (got.length ? 'Pulled ' + got.map(d => `${d.rows.toLocaleString()} RFQs for ${fmtDate(d.day)}`).join(', ') + '.' : 'Already up to date. No new posting days on DIBBS.')
+    : 'DIBBS pull failed: ' + r.error);
+  load();
+};
+load();
+</script>
+</body>
+</html>
