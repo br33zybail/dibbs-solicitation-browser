@@ -32,7 +32,9 @@ def connect():
 
 def save_day(db, day, rows, source):
     """Idempotent: pulling a day twice updates rows in place and keeps the vendor's triage."""
-    updates = ", ".join("%s=excluded.%s" % (c, c) for c in COLS[3:])
+    updates = ", ".join("%s=excluded.%s" % (c, c) for c in COLS[3:] if c != "item")
+    # The live list carries the full item name and the index file a cut one: keep the longer.
+    updates += ", item = case when length(excluded.item) >= length(rfqs.item) then excluded.item else rfqs.item end"
     db.executemany(
         "insert into rfqs (%s) values (%s) on conflict (sol, nsn, pr) do update set %s"
         % (", ".join(COLS), ", ".join(":" + c for c in COLS), updates),

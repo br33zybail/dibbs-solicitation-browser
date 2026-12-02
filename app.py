@@ -19,37 +19,45 @@ ROOT = pathlib.Path(__file__).parent
 PAGE_LIMIT = 300
 
 
-def pull(days=7):
-    """Fetch posting days we do not hold yet. Falls back to the bundled sample if DIBBS is unreachable."""
-    results = []
+def pull(days=14):
+    """Fetch the posting days we do not hold yet.
+
+    Past days come from the daily index file, which is final once posted, so a day held
+    from a file is never fetched again. The file for a day appears the day after, so
+    today (and yesterday, until its file is up) is read from the site's live list.
+    """
+    results, errors = [], []
     db = store.connect()
     have = store.pulled_days(db)
     client = dibbs.Dibbs()
     today = dt.date.today()
-    errors = []
     for back in range(days):
         day = today - dt.timedelta(days=back)
-        held = have.get(day.isoformat())
+        key = day.isoformat()
+        held = have.get(key)
         if held and held["source"] == "dibbs":
-            results.append({"day": day.isoformat(), "rows": held["row_count"], "status": "already held"})
+            results.append({"day": key, "rows": held["row_count"], "status": "already held"})
             continue
         try:  # each day stands alone: one bad day must not block the rest
-            text = client.index_file(day)
-            if text is None:
-                results.append({"day": day.isoformat(), "rows": 0, "status": "not posted"})
-                continue
-            rows = dibbs.parse_index(text, day.isoformat())
-            store.save_day(db, day, rows, "dibbs")
-            results.append({"day": day.isoformat(), "rows": len(rows), "status": "pulled"})
+            text = None if back == 0 else client.index_file(day)
+            if text is not None:
+                rows, source = dibbs.parse_index(text, key), "dibbs"
+            elif back <= 1:
+                rows, source = client.issued_on(day), "live"
+            else:
+                rows, source = [], ""
+            if rows:
+                store.save_day(db, day, rows, source)
+            status = "not posted" if not rows else "pulled (live list)" if source == "live" else "pulled"
+            results.append({"day": key, "rows": len(rows), "status": status})
         except dibbs.DibbsError as e:
             errors.append(str(e))
-            results.append({"day": day.isoformat(), "rows": 0, "status": "failed"})
+            results.append({"day": key, "rows": 0, "status": "failed"})
     if not store.pulled_days(db):  # nothing live and nothing held: show the bundled days
         results += load_sample(db)
+    # A day with no reply is reported, not fatal. It is not recorded, so the next pull tries it again.
     failed = [r for r in results if r["status"] == "failed"]
-    # Today's file is often not up yet, so a miss on today alone is not an error.
-    hard = [r for r in failed if r["day"] != today.isoformat()]
-    return {"ok": not hard, "error": errors[0] if errors else "", "days": results}
+    return {"ok": len(failed) < len(results), "error": errors[0] if errors else "", "days": results}
 
 
 def load_sample(db):
@@ -164,7 +172,7 @@ class Handler(BaseHTTPRequestHandler):
             store.set_status(store.connect(), int(data["id"]), data["status"])
             self.send_json({"ok": True})
         elif path == "/api/pull":
-            self.send_json(pull())
+            self.send_json(pull(max(1, min(35, int(data.get("days") or 14)))))
         else:
             self.send_json({"error": "not found"}, 404)
 
@@ -175,7 +183,7 @@ class Handler(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 8000
     if not store.pulled_days(store.connect()):
-        print("First run: pulling the last 7 days from DIBBS...", flush=True)
+        print("First run: pulling the last 14 days from DIBBS (about a minute)...", flush=True)
         result = pull()
         for d in result["days"]:
             print("  %(day)s  %(rows)5d  %(status)s" % d)

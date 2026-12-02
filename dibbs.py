@@ -5,6 +5,7 @@ DIBBS has no API. The closest thing to a data dump is the daily RFQ index file
 instead of scraping paginated HTML tables.
 """
 import datetime as dt
+import html
 import http.cookiejar
 import re
 import urllib.error
@@ -12,7 +13,10 @@ import urllib.parse
 import urllib.request
 
 INDEX_URL = "https://dibbs2.bsm.dla.mil/Downloads/RFQ/Archive/in{:%y%m%d}.txt"
-RFQ_URL = "https://www.dibbs.bsm.dla.mil/RFQ/RfqRecs.aspx?category=sol&value={}"
+RFQ_URL = "https://www.dibbs.bsm.dla.mil/rfq/rfqrec.aspx?sn={}"
+LIST_URL = "https://www.dibbs.bsm.dla.mil/RFQ/RfqRecs.aspx?category=issue&TypeSrch=dt&Value={:%m-%d-%Y}"
+GRID = "ctl00$cph1$grdRfqSearch"
+HIDDEN = re.compile(r'<input type="hidden" name="([^"]+)"[^>]*value="([^"]*)"')
 PDF_URL = "https://dibbs2.bsm.dla.mil/Downloads/RFQ/{}/{}.PDF"
 
 # The last 68 characters of every line are fixed-width, so we parse from the right.
@@ -29,6 +33,10 @@ class DibbsError(Exception):
     pass
 
 
+class NotFound(DibbsError):
+    pass
+
+
 class Dibbs:
     """One browser-like session: accept the DoD notice once, keep the cookies."""
 
@@ -42,6 +50,10 @@ class Dibbs:
             try:
                 with self.opener.open(urllib.request.Request(url, data=data), timeout=12) as r:
                     return r.geturl(), r.headers.get("Content-Type", ""), r.read()
+            except urllib.error.HTTPError as e:
+                if e.code == 404:
+                    raise NotFound(url)
+                last = e
             except (urllib.error.URLError, OSError) as e:
                 last = e
         raise DibbsError("Could not reach DIBBS: %s" % last)
@@ -49,13 +61,14 @@ class Dibbs:
     def fetch(self, url):
         final, ctype, body = self._get(url)
         if b"butAgree" in body:  # the DoD notice page: post its form back with OK
-            html = body.decode("latin-1")
-            fields = dict(re.findall(r'<input type="hidden" name="([^"]+)"[^>]*value="([^"]*)"', html))
+            page = body.decode("latin-1")
+            fields = dict(HIDDEN.findall(page))
             fields["butAgree"] = "OK"
-            action = re.search(r'<form[^>]*action="([^"]+)"', html).group(1).replace("&amp;", "&")
-            final, ctype, body = self._get(
-                urllib.parse.urljoin(final, action), urllib.parse.urlencode(fields).encode()
-            )
+            action = re.search(r'<form[^>]*action="([^"]+)"', page).group(1).replace("&amp;", "&")
+            self._get(urllib.parse.urljoin(final, action), urllib.parse.urlencode(fields).encode())
+            # The notice's redirect drops everything after the first "&" of the query,
+            # so ask for the original URL again now that the session is accepted.
+            final, ctype, body = self._get(url)
         if b"Request Rejected" in body[:300]:
             # DIBBS answers blocked networks with HTTP 200 and a reject page.
             raise DibbsError("The DIBBS firewall rejected this network")
@@ -63,12 +76,81 @@ class Dibbs:
 
     def index_file(self, day):
         """Text of the index file for one posting day, or None if none is posted."""
-        ctype, body = self.fetch(INDEX_URL.format(day))
+        try:
+            ctype, body = self.fetch(INDEX_URL.format(day))
+        except NotFound:
+            return None
         if "text/plain" in ctype:
             return body.decode("latin-1")
         if b"File was not found" in body:
             return None
         raise DibbsError("Unexpected reply for %s (%s)" % (day, ctype))
+
+
+    def issued_on(self, day):
+        """RFQs issued on one day, read from the site's paged list.
+
+        The index file for a day is posted the day after. Until then this list is the
+        only source, so we walk its pages (50 rows each, ASP.NET postbacks).
+        """
+        url = LIST_URL.format(day)
+        _, body = self.fetch(url)
+        rows, seen, total = [], set(), 0
+        for page_no in range(2, 200):
+            page = body.decode("latin-1")
+            found = re.search(r"Records Found:\s*(?:<[^>]+>\s*)*([\d,]+)", page)
+            if found:  # only the first page states the count
+                total = max(total, int(found.group(1).replace(",", "")))
+            fresh = [r for r in parse_list(page, day.isoformat()) if (r["sol"], r["nsn"], r["pr"]) not in seen]
+            seen.update((r["sol"], r["nsn"], r["pr"]) for r in fresh)
+            rows += fresh
+            if not fresh or len(seen) >= total:
+                break
+            fields = dict(HIDDEN.findall(page))
+            fields.update({"__EVENTTARGET": GRID, "__EVENTARGUMENT": "Page$%d" % page_no})
+            _, _, body = self._get(url, urllib.parse.urlencode(fields).encode())
+        if len(seen) < 0.9 * total:  # fail loudly on a broken walk
+            raise DibbsError("Live list for %s stopped at %d of %d" % (day, len(seen), total))
+        return rows
+
+
+SETASIDE_ALT = [("hubzone", "H"), ("disabled", "R"), ("wom", "L"), ("8(a)", "A"), ("unrestricted", "N"), ("small", "Y")]
+
+
+def parse_list(page, posted):
+    """Rows of one page of the site's RFQ list, in the same shape as parse_line."""
+    out = []
+    for tr in re.findall(r"<tr[^>]*>(?:(?!<tr).)*?lblReturnBy.*?</tr>", page, flags=re.S):
+        sol = re.search(r"rfqrec\.aspx\?sn=(\w+)", tr)
+        due = re.search(r'lblReturnBy"[^>]*>(\d\d)-(\d\d)-(\d{4})<', tr)
+        pr = re.search(r'lblPr">\s*(\w*)\s*<br />\s*QTY:\s*(\d+)', tr)
+        if not (sol and due and pr):
+            continue
+        ident = re.search(r'lblNsn"[^>]*>(.*?)</span>', tr, flags=re.S)
+        ident = re.sub(r"<[^>]+>", "", ident.group(1)).strip() if ident else ""
+        nsn = ident.replace("-", "") if re.fullmatch(r"\d{4}-\d\d-\d{3}-\d{4}", ident) else ident
+        is_nsn = bool(re.fullmatch(r"\d{13}", nsn))
+        item = re.search(r'lblNomenclature"[^>]*>([^<]*)<', tr)
+        alt = re.search(r"alt='([^']*)' align='middle'", tr)
+        alt = alt.group(1).lower() if alt else "unrestricted"
+        out.append({
+            "sol": sol.group(1).upper(),
+            "nsn": nsn,
+            "fsc": nsn[:4] if is_nsn else "",
+            "pr": pr.group(1),
+            "due": "%s-%s-%s" % (due.group(3), due.group(1), due.group(2)),
+            "pdf": sol.group(1).upper() + ".pdf",
+            "qty": int(pr.group(2)),
+            "ui": "",  # the list does not show the unit; the index file fills it in next day
+            "item": html.unescape(item.group(1)).strip() if item else "",
+            "buyer": "",
+            "amsc": "",
+            "item_type": "1" if is_nsn else "2",
+            "setaside": next((code for word, code in SETASIDE_ALT if word in alt), "Y"),
+            "setaside_pct": 0,
+            "posted": posted,
+        })
+    return out
 
 
 def parse_line(line, posted):

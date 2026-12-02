@@ -10,7 +10,7 @@ python3 app.py
 
 Open http://localhost:8000. Python 3.9 or later, standard library only. Nothing to install.
 
-The first run pulls the last 7 posting days from DIBBS (about 6,000 RFQ line items). "Pull latest from DIBBS" fetches only the days not yet held.
+The first run pulls the last 14 days from DIBBS (about 18,000 RFQ line items, 8,400 still open) and takes about a minute. "Pull latest from DIBBS" fetches only the days not yet held. The picker beside it sets how far back to look: 7, 14 or 30 days.
 
 ## How a vendor finds their RFQs
 
@@ -28,6 +28,7 @@ Search and filters (supply group, due date, set-asides) cover the rest. Each row
 DIBBS has no API. It does post one fixed-width index file per posting day (`in<YYMMDD>.txt`). The app reads those files instead of scraping paged HTML tables: one request per day, every RFQ, stable layout.
 
 - `dibbs.py` accepts the DoD notice once per session, fetches the file, and parses it from the right-hand edge, where the layout is fixed.
+- **Today's RFQs are not in a file yet.** DIBBS posts a day's index file the day after. So for today the app walks the site's own paged list (50 rows a page, ASP.NET postbacks). When the file appears next day it replaces those rows in place, keyed on solicitation, NSN and purchase request.
 - The pull fails loudly. DIBBS answers some requests with HTTP 200 and a notice or reject page, so a day only counts if at least 95% of its lines parse.
 - `store.py` keeps a `pulls` table as a high-water mark. Re-pulling a day updates rows in place and keeps the vendor's stars and dismissals.
 - If DIBBS cannot be reached on first run, the app loads two bundled days from `sample/` and says so in the UI.

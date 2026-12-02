@@ -65,7 +65,7 @@
 <header>
   <h1>Solicitation Browser</h1>
   <span class="sub">DLA DIBBS RFQs, ranked for what you sell</span>
-  <div class="right"><span id="status"></span><button id="pull" class="primary">Pull latest from DIBBS</button></div>
+  <div class="right"><span id="status"></span><select id="days" title="How far back to pull"><option value="7">Last 7 days</option><option value="14" selected>Last 14 days</option><option value="30">Last 30 days</option></select><button id="pull" class="primary">Pull latest from DIBBS</button></div>
 </header>
 <main>
   <aside>
@@ -190,13 +190,15 @@ $('#fsg').onchange = e => { state.fsg = e.target.value; load(); };
 $('#due').onchange = e => { state.due = e.target.value; load(); };
 $('#setaside').onchange = e => { state.setaside = e.target.checked; load(); };
 $('#pull').onclick = async () => {
-  const b = $('#pull'); b.disabled = true; b.textContent = 'Pulling...';
-  const r = await post('/api/pull');
+  const b = $('#pull'); b.disabled = true; b.textContent = 'Pulling, about a minute...';
+  const r = await post('/api/pull', {days: +$('#days').value});
   b.disabled = false; b.textContent = 'Pull latest from DIBBS';
-  const got = r.days.filter(d => d.status === 'pulled');
-  alert(r.ok
-    ? (got.length ? 'Pulled ' + got.map(d => `${d.rows.toLocaleString()} RFQs for ${fmtDate(d.day)}`).join(', ') + '.' : 'Already up to date. No new posting days on DIBBS.')
-    : 'DIBBS pull failed: ' + r.error);
+  const got = r.days.filter(d => d.status.startsWith('pulled'));
+  const failed = r.days.filter(d => d.status === 'failed');
+  let msg = got.length ? 'Pulled ' + got.map(d => `${d.rows.toLocaleString()} RFQs for ${fmtDate(d.day)}`).join(', ') + '.'
+    : r.ok ? 'Already up to date. No new posting days on DIBBS.' : 'DIBBS pull failed: ' + r.error;
+  if (failed.length && r.ok) msg += '\n\nNo reply from DIBBS for ' + failed.map(d => fmtDate(d.day)).join(', ') + '. Often a day with no file. The next pull tries again.';
+  alert(msg);
   load();
 };
 load();
