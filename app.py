@@ -16,36 +16,52 @@ import match
 import store
 
 ROOT = pathlib.Path(__file__).parent
-PAGE_LIMIT = 300
+CLIENT = dibbs.Dibbs()  # one DIBBS session for the whole app: the notice is accepted once and the cookie kept
+
+# Column sorts: key function and whether the first click sorts high-to-low.
+SORTS = {
+    "score": (lambda r: r["score"], True),
+    "sol": (lambda r: r["sol"], False),
+    "item": (lambda r: r["item"], False),
+    "qty": (lambda r: r["qty"], True),
+    "due": (lambda r: r["due"], False),
+    "setaside": (lambda r: r["setaside"] != "N", True),
+    "posted": (lambda r: r["posted"], True),
+}
 
 
-def pull(days=14):
-    """Fetch the posting days we do not hold yet.
+def pull(days=0):
+    """Fetch every day DIBBS holds that we do not (days=0), or only the last N days.
 
-    Past days come from the daily index file, which is final once posted, so a day held
-    from a file is never fetched again. The file for a day appears the day after, so
-    today (and yesterday, until its file is up) is read from the site's live list.
+    We ask the site which days exist instead of guessing file names. Days with a posted
+    index file come from the file, which is final, so they are never fetched twice.
+    Days newer than the newest file (today, as a rule) come from the site's live list.
     """
     results, errors = [], []
     db = store.connect()
     have = store.pulled_days(db)
-    client = dibbs.Dibbs()
-    today = dt.date.today()
-    for back in range(days):
-        day = today - dt.timedelta(days=back)
+    try:
+        posted = CLIENT.days("recent")
+        issued = CLIENT.days("issue")
+    except dibbs.DibbsError as e:
+        if not have:  # nothing live and nothing held: show the bundled days
+            results = load_sample(db)
+        return {"ok": False, "error": str(e), "days": results}
+
+    since = dt.date.today() - dt.timedelta(days=days) if days else posted[0]
+    plan = [(d, "dibbs") for d in posted if d >= since] + [(d, "live") for d in issued if d > posted[-1]]
+    for day, source in sorted(plan, reverse=True):
         key = day.isoformat()
         held = have.get(key)
-        if held and held["source"] == "dibbs":
+        if source == "dibbs" and held and held["source"] == "dibbs":
             results.append({"day": key, "rows": held["row_count"], "status": "already held"})
             continue
         try:  # each day stands alone: one bad day must not block the rest
-            text = None if back == 0 else client.index_file(day)
-            if text is not None:
-                rows, source = dibbs.parse_index(text, key), "dibbs"
-            elif back <= 1:
-                rows, source = client.issued_on(day), "live"
+            text = CLIENT.index_file(day) if source == "dibbs" else None
+            if text:
+                rows = dibbs.parse_index(text, key)
             else:
-                rows, source = [], ""
+                rows, source = CLIENT.issued_on(day), "live"
             if rows:
                 store.save_day(db, day, rows, source)
             status = "not posted" if not rows else "pulled (live list)" if source == "live" else "pulled"
@@ -53,8 +69,6 @@ def pull(days=14):
         except dibbs.DibbsError as e:
             errors.append(str(e))
             results.append({"day": key, "rows": 0, "status": "failed"})
-    if not store.pulled_days(db):  # nothing live and nothing held: show the bundled days
-        results += load_sample(db)
     # A day with no reply is reported, not fatal. It is not recorded, so the next pull tries it again.
     failed = [r for r in results if r["status"] == "failed"]
     return {"ok": len(failed) < len(results), "error": errors[0] if errors else "", "days": results}
@@ -74,17 +88,16 @@ def api_rfqs(q):
     db = store.connect()
     text = store.get(db, "profile_text")
     small = store.get(db, "small_business") == "1"
-    rows = store.all_rfqs(db)
     pulls = sorted(store.pulled_days(db).values(), key=lambda p: p["day"])
     profile = match.parse_profile(text)
     today = dt.date.today()
+    rows = store.visible_rfqs(db, today.isoformat())
     starred = collections.Counter(r["fsc"] for r in rows if r["status"] == "star")
 
     for r in rows:
         r["days_left"] = (dt.date.fromisoformat(r["due"]) - today).days
         r["score"], r["reasons"] = match.score(r, profile, small, starred)
         r["url"] = dibbs.rfq_url(r["sol"])
-        r["pdf_url"] = dibbs.pdf_url(r["sol"])
         r["group"] = match.FSG.get(r["fsc"][:2], "") if r["fsc"] else "Part-numbered item"
 
     live = [r for r in rows if r["days_left"] >= 0 and r["status"] != "dismiss"]
@@ -106,7 +119,12 @@ def api_rfqs(q):
         out = [r for r in out if r["setaside"] != "N"]
     if q.get("due"):
         out = [r for r in out if r["days_left"] <= int(q["due"])]
-    out.sort(key=lambda r: (-r["score"], r["due"], r["sol"]))
+    # Sort the whole view before cutting it to a page, so "top N" is true for any column.
+    key, high_first = SORTS.get(q.get("sort"), SORTS["score"])
+    desc = q["dir"] == "desc" if q.get("dir") in ("asc", "desc") else high_first
+    out.sort(key=lambda r: (r["due"], r["sol"]))  # ties: soonest due first
+    out.sort(key=key, reverse=desc)
+    limit = max(1, min(3000, int(q.get("limit") or 300)))
 
     # Busiest classes among open RFQs. Each is labelled with its most common item name,
     # so a vendor with an empty profile can still pick classes by recognising parts.
@@ -118,7 +136,7 @@ def api_rfqs(q):
     groups = collections.Counter(r["fsc"][:2] for r in live if r["fsc"])
 
     return {
-        "rows": out[:PAGE_LIMIT],
+        "rows": out[:limit],
         "total": len(out),
         "counts": {k: len(v) for k, v in tabs.items()},
         "profile": profile,
@@ -152,6 +170,23 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+        elif url.path.startswith("/pdf/"):
+            # DIBBS marks its consent cookie SameSite=Strict, so a browser never sends it on a
+            # click from another site and the notice shows every time. The server already holds
+            # an accepted session, so it fetches the document and hands it over.
+            sol = url.path[5:].upper()
+            try:
+                if not (len(sol) == 13 and sol.isalnum()):
+                    raise dibbs.NotFound(sol)
+                body = CLIENT.pdf(sol)
+            except dibbs.DibbsError as e:
+                return self.send_json({"error": "No PDF from DIBBS for %s (%s)" % (sol, e)}, 502)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/pdf")
+            self.send_header("Content-Disposition", 'inline; filename="%s.pdf"' % sol)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
         elif url.path == "/api/rfqs":
             self.send_json(api_rfqs({k: v[0] for k, v in parse_qs(url.query).items()}))
         else:
@@ -172,7 +207,7 @@ class Handler(BaseHTTPRequestHandler):
             store.set_status(store.connect(), int(data["id"]), data["status"])
             self.send_json({"ok": True})
         elif path == "/api/pull":
-            self.send_json(pull(max(1, min(35, int(data.get("days") or 14)))))
+            self.send_json(pull(max(0, min(60, int(data.get("days") or 0)))))
         else:
             self.send_json({"error": "not found"}, 404)
 
@@ -183,7 +218,7 @@ class Handler(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 8000
     if not store.pulled_days(store.connect()):
-        print("First run: pulling the last 14 days from DIBBS (about a minute)...", flush=True)
+        print("First run: pulling every day DIBBS holds, about 30 (two minutes)...", flush=True)
         result = pull()
         for d in result["days"]:
             print("  %(day)s  %(rows)5d  %(status)s" % d)

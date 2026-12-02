@@ -51,8 +51,9 @@ def pulled_days(db):
     return {r["day"]: dict(r) for r in db.execute("select * from pulls")}
 
 
-def all_rfqs(db):
-    return [dict(r) for r in db.execute("select * from rfqs")]
+def visible_rfqs(db, today):
+    """Open RFQs, plus anything the vendor starred or dismissed. Closed, untouched rows stay on disk."""
+    return [dict(r) for r in db.execute("select * from rfqs where due >= ? or status != ''", (today,))]
 
 
 def set_status(db, rfq_id, status):

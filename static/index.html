@@ -39,6 +39,10 @@
   input[type=search] { width:210px; }
   table { width:100%; border-collapse:collapse; }
   th { text-align:left; font-size:12px; color:var(--muted); font-weight:600; padding:8px 14px; border-bottom:1px solid var(--line); white-space:nowrap; }
+  th[data-sort] { cursor:pointer; user-select:none; }
+  th[data-sort]:hover, th.sorted { color:var(--ink); }
+  .count { padding:8px 14px; font-size:12px; color:var(--muted); border-bottom:1px solid var(--line); }
+  .count b { color:var(--ink); }
   td { padding:9px 14px; border-bottom:1px solid var(--line); vertical-align:top; }
   tr:hover td { background:#fafbfc; }
   td.num { text-align:right; font-variant-numeric:tabular-nums; white-space:nowrap; }
@@ -65,7 +69,7 @@
 <header>
   <h1>Solicitation Browser</h1>
   <span class="sub">DLA DIBBS RFQs, ranked for what you sell</span>
-  <div class="right"><span id="status"></span><select id="days" title="How far back to pull"><option value="7">Last 7 days</option><option value="14" selected>Last 14 days</option><option value="30">Last 30 days</option></select><button id="pull" class="primary">Pull latest from DIBBS</button></div>
+  <div class="right"><span id="status"></span><select id="days" title="How far back to pull"><option value="0" selected>Everything DIBBS holds (about 30 days)</option><option value="14">Last 14 days</option><option value="7">Last 7 days</option></select><button id="pull" class="primary">Pull latest from DIBBS</button></div>
 </header>
 <main>
   <aside>
@@ -87,8 +91,8 @@
         <input type="search" id="q" placeholder="Search solicitation, NSN, item">
         <select id="fsg"><option value="">All supply groups</option></select>
         <select id="due">
-          <option value="">Any due date</option><option value="2">Due in 2 days</option>
-          <option value="7">Due in 7 days</option><option value="14">Due in 14 days</option>
+          <option value="">Any due date</option><option value="2">Due within 2 days</option>
+          <option value="7">Due within 7 days</option><option value="14">Due within 14 days</option>
         </select>
         <label class="check" style="margin:0"><input type="checkbox" id="setaside"> Set-asides only</label>
       </div>
@@ -101,7 +105,9 @@ const $ = s => document.querySelector(s);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const TABS = [['matches','Your matches'],['all','All open'],['star','Shortlist'],['dismiss','Dismissed']];
 const SETASIDE = {Y:'Small business', H:'HUBZone', R:'SDVOSB', L:'WOSB', A:'8(a)', E:'EDWOSB'};
-const state = {tab:'matches', q:'', fsg:'', due:'', setaside:false};
+// Columns: key, label, direction of the first click, right-aligned
+const COLS = [['score','Match','desc',0],['sol','Solicitation','asc',0],['item','Item','asc',0],['qty','Qty','desc',1],['due','Quote due','asc',1],['setaside','Set-aside','desc',0],['posted','Posted','desc',1]];
+const state = {tab:'matches', q:'', fsg:'', due:'', setaside:false, sort:'score', dir:'desc', limit:300};
 let data = null, cardLoaded = false;
 
 const post = (url, body) => fetch(url, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body || {})}).then(r => r.json());
@@ -110,7 +116,7 @@ const fmtDate = iso => new Date(iso + 'T12:00:00').toLocaleDateString('en-US', {
 const left = d => d < 0 ? 'closed' : d === 0 ? 'today' : d === 1 ? '1 day left' : d + ' days left';
 
 async function load() {
-  const p = new URLSearchParams({tab:state.tab, q:state.q, fsg:state.fsg, due:state.due, setaside:state.setaside ? '1' : ''});
+  const p = new URLSearchParams({tab:state.tab, q:state.q, fsg:state.fsg, due:state.due, setaside:state.setaside ? '1' : '', sort:state.sort, dir:state.dir, limit:state.limit});
   data = await (await fetch('/api/rfqs?' + p)).json();
   render();
 }
@@ -153,8 +159,8 @@ function render() {
   const rows = data.rows.map(r => `<tr>
     <td><span class="score ${r.score ? '' : 'zero'}">${r.score || '-'}</span>
       <div class="why">${r.reasons.map(x => `<span class="chip" title="+${x[1]}">${esc(x[0])}</span>`).join('')}</div></td>
-    <td><a href="${esc(r.url)}" target="_blank" rel="noopener" title="Open on DIBBS">${esc(r.sol)}</a><br>
-      <a class="pdf" href="${esc(r.pdf_url)}" target="_blank" rel="noopener">RFQ PDF</a></td>
+    <td><a href="${esc(r.url)}" target="_blank" rel="noopener" title="Open on DIBBS. DIBBS will ask you to accept its notice.">${esc(r.sol)}</a><br>
+      <a class="pdf" href="/pdf/${esc(r.sol)}" target="_blank" rel="noopener" title="Opens straight away, fetched through this app">RFQ PDF</a></td>
     <td>${esc(r.item)}<div class="muted">${esc(fmtNsn(r.nsn))}${r.group ? ' · ' + esc(r.group) : ''}</div></td>
     <td class="num">${r.qty.toLocaleString()} ${esc(r.ui)}</td>
     <td class="num">${fmtDate(r.due)}<div class="${r.days_left <= 2 ? 'soon' : 'muted'}">${left(r.days_left)}</div></td>
@@ -164,8 +170,12 @@ function render() {
       <button class="star ${r.status === 'star' ? 'on' : ''}" data-id="${r.id}" data-status="${r.status === 'star' ? '' : 'star'}" title="Shortlist">★</button>
       <button data-id="${r.id}" data-status="${r.status === 'dismiss' ? '' : 'dismiss'}" title="${r.status === 'dismiss' ? 'Restore' : 'Dismiss'}">${r.status === 'dismiss' ? '↺' : '✕'}</button>
     </td></tr>`).join('');
-  $('#list').innerHTML = `<table><thead><tr><th>Match</th><th>Solicitation</th><th>Item</th><th style="text-align:right">Qty</th><th style="text-align:right">Quote due</th><th>Set-aside</th><th style="text-align:right">Posted</th><th></th></tr></thead><tbody>${rows}</tbody></table>` +
-    (data.total > data.rows.length ? `<div class="note">Showing the top ${data.rows.length} of ${data.total.toLocaleString()}. Narrow with search or filters.</div>` : '');
+  const head = COLS.map(([k, name, , right]) =>
+    `<th data-sort="${k}" title="Sort by ${name.toLowerCase()}" class="${state.sort === k ? 'sorted' : ''}" ${right ? 'style="text-align:right"' : ''}>${name}${state.sort === k ? (state.dir === 'asc' ? ' ▲' : ' ▼') : ''}</th>`).join('') + '<th></th>';
+  const more = data.total > data.rows.length;
+  $('#list').innerHTML = `<div class="count"><b>${data.total.toLocaleString()}</b> RFQs in this view${more ? ', showing the first ' + data.rows.length.toLocaleString() : ''}</div>` +
+    `<table><thead><tr>${head}</tr></thead><tbody>${rows}</tbody></table>` +
+    (more ? '<div class="note"><button id="more">Show 300 more</button></div>' : '');
 }
 
 async function saveCard() {
@@ -175,22 +185,31 @@ async function saveCard() {
 }
 
 $('#save').onclick = saveCard;
-$('#tabs').onclick = e => { const b = e.target.closest('button'); if (b) { state.tab = b.dataset.tab; load(); } };
+$('#tabs').onclick = e => { const b = e.target.closest('button'); if (b) { state.tab = b.dataset.tab; state.limit = 300; load(); } };
 $('#classes').onclick = e => {
   const b = e.target.closest('button[data-add]');
   if (b) { const t = $('#card'); t.value = (t.value.trim() ? t.value.trim() + '\n' : '') + b.dataset.add; saveCard(); }
 };
 $('#list').onclick = async e => {
+  const th = e.target.closest('th[data-sort]');
+  if (th) {
+    const k = th.dataset.sort;
+    if (state.sort === k) state.dir = state.dir === 'asc' ? 'desc' : 'asc';
+    else { state.sort = k; state.dir = COLS.find(c => c[0] === k)[2]; }
+    return load();
+  }
+  if (e.target.closest('#more')) { state.limit += 300; return load(); }
   const b = e.target.closest('button[data-id]');
   if (b) { await post('/api/triage', {id: +b.dataset.id, status: b.dataset.status}); load(); }
 };
 let timer;
 $('#q').oninput = e => { clearTimeout(timer); timer = setTimeout(() => { state.q = e.target.value; load(); }, 200); };
 $('#fsg').onchange = e => { state.fsg = e.target.value; load(); };
-$('#due').onchange = e => { state.due = e.target.value; load(); };
+// Picking a due window also sorts soonest first, so the effect shows at the top of the list.
+$('#due').onchange = e => { state.due = e.target.value; if (state.due) { state.sort = 'due'; state.dir = 'asc'; } load(); };
 $('#setaside').onchange = e => { state.setaside = e.target.checked; load(); };
 $('#pull').onclick = async () => {
-  const b = $('#pull'); b.disabled = true; b.textContent = 'Pulling, about a minute...';
+  const b = $('#pull'); b.disabled = true; b.textContent = 'Pulling, a minute or two...';
   const r = await post('/api/pull', {days: +$('#days').value});
   b.disabled = false; b.textContent = 'Pull latest from DIBBS';
   const got = r.days.filter(d => d.status.startsWith('pulled'));

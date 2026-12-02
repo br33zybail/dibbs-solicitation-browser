@@ -14,6 +14,7 @@ import urllib.request
 
 INDEX_URL = "https://dibbs2.bsm.dla.mil/Downloads/RFQ/Archive/in{:%y%m%d}.txt"
 RFQ_URL = "https://www.dibbs.bsm.dla.mil/rfq/rfqrec.aspx?sn={}"
+DATES_URL = "https://www.dibbs.bsm.dla.mil/RFQ/RfqDates.aspx?category={}"
 LIST_URL = "https://www.dibbs.bsm.dla.mil/RFQ/RfqRecs.aspx?category=issue&TypeSrch=dt&Value={:%m-%d-%Y}"
 GRID = "ctl00$cph1$grdRfqSearch"
 HIDDEN = re.compile(r'<input type="hidden" name="([^"]+)"[^>]*value="([^"]*)"')
@@ -73,6 +74,22 @@ class Dibbs:
             # DIBBS answers blocked networks with HTTP 200 and a reject page.
             raise DibbsError("The DIBBS firewall rejected this network")
         return ctype, body
+
+    def days(self, category):
+        """Dates the site itself lists: "recent" = days with a posted index file,
+        "issue" = days on the live list. Asking the site beats guessing at file names."""
+        _, body = self.fetch(DATES_URL.format(category))
+        found = re.findall(r"TypeSrch=dt&amp;Value=(\d\d)-(\d\d)-(\d{4})", body.decode("latin-1"))
+        if not found:
+            raise DibbsError("The DIBBS date list did not parse")
+        return sorted({dt.date(int(y), int(m), int(d)) for m, d, y in found})
+
+    def pdf(self, sol):
+        """The RFQ document, fetched inside our accepted session."""
+        ctype, body = self.fetch(PDF_URL.format(sol[-1], sol))
+        if "pdf" not in ctype:
+            raise NotFound(sol)
+        return body
 
     def index_file(self, day):
         """Text of the index file for one posting day, or None if none is posted."""
@@ -192,10 +209,6 @@ def parse_index(text, posted):
 
 def rfq_url(sol):
     return RFQ_URL.format(sol)
-
-
-def pdf_url(sol):
-    return PDF_URL.format(sol[-1], sol)
 
 
 def day_from_filename(name):
